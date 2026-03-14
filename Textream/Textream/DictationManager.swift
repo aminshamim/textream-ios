@@ -8,7 +8,10 @@
 import Foundation
 import Speech
 import AVFoundation
+#if os(macOS)
 import AppKit
+import CoreAudio
+#endif
 
 @Observable
 class DictationManager {
@@ -102,6 +105,7 @@ class DictationManager {
 
         audioEngine = AVAudioEngine()
 
+#if os(macOS)
         // Set selected microphone if configured
         let micUID = NotchSettings.shared.selectedMicUID
         if !micUID.isEmpty, let deviceID = AudioInputDevice.deviceID(forUID: micUID) {
@@ -123,6 +127,7 @@ class DictationManager {
                 self?.suppressConfigChange = false
             }
         }
+#endif
 
         speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale))
         guard let speechRecognizer, speechRecognizer.isAvailable else {

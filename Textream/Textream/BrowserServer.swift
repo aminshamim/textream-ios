@@ -137,6 +137,7 @@ class BrowserServer {
         guard let port = NWEndpoint.Port(rawValue: wsPort) else { return }
         let params = NWParameters.tcp
         let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.maximumMessageSize = 4 * 1024 * 1024  // 4MB — large scripts
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
         do {

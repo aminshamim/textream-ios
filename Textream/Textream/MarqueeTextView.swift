@@ -6,6 +6,11 @@
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 // MARK: - CJK-aware word splitting
 
@@ -79,7 +84,7 @@ struct WordYPreferenceKey: PreferenceKey {
 struct SpeechScrollView: View {
     let words: [String]
     let highlightedCharCount: Int
-    var font: NSFont = .systemFont(ofSize: 18, weight: .semibold)
+    var font: PlatformFont = .systemFont(ofSize: 18, weight: .semibold)
     var highlightColor: Color = .white
     var cueColor: Color = .white
     var cueUnreadOpacity: Double = 0.2
@@ -99,6 +104,7 @@ struct SpeechScrollView: View {
     @State private var wordYPositions: [Int: CGFloat] = [:]
     @State private var containerHeight: CGFloat = 0
     @State private var isUserScrolling: Bool = false
+    @State private var lastDragY: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -124,15 +130,19 @@ struct SpeechScrollView: View {
                 viewportHeight: geo.size.height
             )
             .onPreferenceChange(WordYPreferenceKey.self) { positions in
-                let wasEmpty = wordYPositions.isEmpty
-                wordYPositions = positions
-                // After a page switch, wordYPositions was cleared — recenter once new positions arrive
-                if wasEmpty && !positions.isEmpty {
-                    recalcCenter(containerHeight: containerHeight)
+                // Batch update: only apply if positions actually changed meaningfully
+                if positions.count != wordYPositions.count || wordYPositions.isEmpty {
+                    let wasEmpty = wordYPositions.isEmpty
+                    wordYPositions = positions
+                    if wasEmpty && !positions.isEmpty {
+                        recalcCenter(containerHeight: containerHeight)
+                    }
+                } else {
+                    wordYPositions = positions
                 }
             }
             .offset(y: scrollOffset + manualOffset)
-            .animation(smoothScroll ? .linear(duration: 0.06) : .easeOut(duration: 0.5), value: scrollOffset)
+            .animation(smoothScroll ? .linear(duration: 0.03) : .easeOut(duration: 0.5), value: scrollOffset)
             .animation(.easeOut(duration: 0.15), value: manualOffset)
             .onChange(of: geo.size.height) { _, newHeight in
                 containerHeight = newHeight
@@ -175,61 +185,20 @@ struct SpeechScrollView: View {
                 let lineHeight = font.pointSize * 1.4
                 scrollOffset = containerHeight * 0.5 - lineHeight * 0.5
             }
+#if os(macOS)
             .overlay(
                 ScrollWheelView(
                     onScroll: { delta in
-                        let canScroll = smoothScroll ? isListening : !isListening
-                        guard canScroll else { return }
-
-                        // Pause timer when user starts scrolling in smooth mode
-                        if smoothScroll && !isUserScrolling {
-                            isUserScrolling = true
-                            onManualScroll?(true, 0)
-                        }
-
-                        let maxY = wordYPositions.values.max() ?? 0
-                        let containerHeight = geo.size.height
-                        let maxUp = containerHeight * 0.5
-                        let maxDown = max(0, maxY - containerHeight * 0.5)
-
-                        let newOffset = manualOffset + delta
-                        let upperBound = maxUp
-                        let lowerBound = -maxDown
-
-                        if newOffset > upperBound {
-                            let over = newOffset - upperBound
-                            manualOffset = upperBound + over * 0.2
-                        } else if newOffset < lowerBound {
-                            let over = lowerBound - newOffset
-                            manualOffset = lowerBound - over * 0.2
-                        } else {
-                            manualOffset = newOffset
-                        }
+                        handleScrollDelta(delta, containerHeight: geo.size.height)
                     },
                     onScrollEnd: {
-                        if smoothScroll && isUserScrolling {
-                            // Find the word at the new visual center
-                            let newProgress = wordProgressAtCurrentOffset()
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                manualOffset = 0
-                            }
-                            isUserScrolling = false
-                            onManualScroll?(false, newProgress)
-                        } else {
-                            let maxY = wordYPositions.values.max() ?? 0
-                            let containerHeight = geo.size.height
-                            let upperBound = containerHeight * 0.5
-                            let lowerBound = -max(0, maxY - containerHeight * 0.5)
-
-                            if manualOffset > upperBound || manualOffset < lowerBound {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                    manualOffset = min(upperBound, max(lowerBound, manualOffset))
-                                }
-                            }
-                        }
+                        handleScrollEnd(containerHeight: geo.size.height)
                     }
                 )
             )
+#else
+            // iOS: no drag gesture — tap-to-seek on individual words is the interaction
+#endif
         }
         .clipped()
         .mask(
@@ -246,28 +215,96 @@ struct SpeechScrollView: View {
         )
     }
 
-    private func recalcCenter(containerHeight: CGFloat) {
-        let center = containerHeight * 0.5
+    private func handleScrollDelta(_ delta: CGFloat, containerHeight: CGFloat) {
+        let canScroll = smoothScroll ? isListening : !isListening
+        guard canScroll else { return }
 
+        if smoothScroll && !isUserScrolling {
+            isUserScrolling = true
+            onManualScroll?(true, 0)
+        }
+
+        let maxY = wordYPositions.values.max() ?? 0
+        let maxUp = containerHeight * 0.5
+        let maxDown = max(0, maxY - containerHeight * 0.5)
+
+        let newOffset = manualOffset + delta
+        let upperBound = maxUp
+        let lowerBound = -maxDown
+
+        if newOffset > upperBound {
+            let over = newOffset - upperBound
+            manualOffset = upperBound + over * 0.2
+        } else if newOffset < lowerBound {
+            let over = lowerBound - newOffset
+            manualOffset = lowerBound - over * 0.2
+        } else {
+            manualOffset = newOffset
+        }
+    }
+
+    private func handleScrollEnd(containerHeight: CGFloat) {
+        if smoothScroll && isUserScrolling {
+            let newProgress = wordProgressAtCurrentOffset()
+            withAnimation(.easeOut(duration: 0.15)) {
+                manualOffset = 0
+            }
+            isUserScrolling = false
+            onManualScroll?(false, newProgress)
+        } else {
+            let maxY = wordYPositions.values.max() ?? 0
+            let upperBound = containerHeight * 0.5
+            let lowerBound = -max(0, maxY - containerHeight * 0.5)
+
+            if manualOffset > upperBound || manualOffset < lowerBound {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                    manualOffset = min(upperBound, max(lowerBound, manualOffset))
+                }
+            }
+        }
+    }
+
+    /// Compute Y position for any word index using linear interpolation from known positions.
+    /// Works even when the target word is culled (off-screen) by extrapolating from the
+    /// linear rate derived from any two known positions.
+    private func estimateWordY(_ wordIndex: Double) -> CGFloat? {
+        // Direct lookup for exact word index
+        let idx = Int(wordIndex)
+        let frac = wordIndex - Double(idx)
+        if let y = wordYPositions[idx] {
+            let nextY = wordYPositions[idx + 1] ?? y
+            return y + (nextY - y) * CGFloat(frac)
+        }
+
+        // Linear interpolation: use any two known positions to derive pixels-per-word rate
+        let sorted = wordYPositions.sorted { $0.key < $1.key }
+        guard let first = sorted.first, let last = sorted.last, first.key != last.key else {
+            // Only one position known — use line height estimate
+            guard let only = sorted.first else { return nil }
+            let lineH = font.pointSize * 1.4
+            let avgWordsPerLine = max(1.0, CGFloat(words.count) / max(1.0, CGFloat(wordYPositions.count)))
+            let pixelsPerWord = lineH / avgWordsPerLine
+            return only.value + CGFloat(wordIndex - Double(only.key)) * pixelsPerWord
+        }
+
+        let pixelsPerWord = (last.value - first.value) / CGFloat(last.key - first.key)
+        return first.value + CGFloat(wordIndex - Double(first.key)) * pixelsPerWord
+    }
+
+    private func recalcCenter(containerHeight: CGFloat) {
         if smoothScroll {
             // Classic/silence-paused: anchor active word near the bottom, scrolling up
             let bottomAnchor = containerHeight - 20
-            let wordIdx = Int(smoothWordProgress)
-            let fraction = smoothWordProgress - Double(wordIdx)
-            let clampedIdx = max(0, min(wordIdx, words.count - 1))
-            guard let wordY = wordYPositions[clampedIdx] else { return }
-            let nextY = wordYPositions[clampedIdx + 1] ?? wordY
-            let interpolatedY = wordY + (nextY - wordY) * CGFloat(fraction)
-            scrollOffset = bottomAnchor - interpolatedY
+            guard let targetY = estimateWordY(smoothWordProgress) else { return }
+            scrollOffset = bottomAnchor - targetY
         } else {
-            // Word-tracking/voice-activated: active word at vertical center
+            // Word-tracking: active word at vertical center
+            let center = containerHeight * 0.5
             let wordIdx = activeWordIndex()
-            if let wordY = wordYPositions[wordIdx] {
-                let target = center - wordY
-                // Only update if it actually changed to avoid redundant animations
-                if abs(scrollOffset - target) > 1 {
-                    scrollOffset = target
-                }
+            guard let wordY = estimateWordY(Double(wordIdx)) else { return }
+            let target = center - wordY
+            if abs(scrollOffset - target) > 1 {
+                scrollOffset = target
             }
         }
     }
@@ -332,7 +369,7 @@ struct SpeechScrollView: View {
 struct WordFlowLayout: View {
     let words: [String]
     let highlightedCharCount: Int
-    let font: NSFont
+    let font: PlatformFont
     var highlightColor: Color = .white
     var cueColor: Color = .white
     var cueUnreadOpacity: Double = 0.2
@@ -410,6 +447,18 @@ struct WordFlowLayout: View {
                             .id(item.id)
                     }
                 }
+                .background(
+                    GeometryReader { lineGeo in
+                        Color.clear.preference(
+                            key: WordYPreferenceKey.self,
+                            value: Dictionary(
+                                uniqueKeysWithValues: lines[lineIdx].map { item in
+                                    (item.id, lineGeo.frame(in: .named("flowLayout")).midY)
+                                }
+                            )
+                        )
+                    }
+                )
             }
 
             if endLine < totalLines {
@@ -437,14 +486,6 @@ struct WordFlowLayout: View {
             return Text(item.word + " ")
                 .font(item.isAnnotation ? Font(font).italic() : Font(font))
                 .foregroundStyle(uniformColor)
-                .background(
-                    GeometryReader { wordGeo in
-                        Color.clear.preference(
-                            key: WordYPreferenceKey.self,
-                            value: [item.id: wordGeo.frame(in: .named("flowLayout")).midY]
-                        )
-                    }
-                )
                 .contentShape(Rectangle())
                 .onTapGesture {
                     onWordTap?(item.charOffset)
@@ -460,14 +501,6 @@ struct WordFlowLayout: View {
             return Text(item.word + " ")
                 .font(Font(font).italic())
                 .foregroundStyle(annotationColor)
-                .background(
-                    GeometryReader { wordGeo in
-                        Color.clear.preference(
-                            key: WordYPreferenceKey.self,
-                            value: [item.id: wordGeo.frame(in: .named("flowLayout")).midY]
-                        )
-                    }
-                )
                 .contentShape(Rectangle())
                 .onTapGesture {
                     onWordTap?(item.charOffset)
@@ -486,14 +519,6 @@ struct WordFlowLayout: View {
             .font(Font(font))
             .foregroundStyle(wordColor)
             .underline(isCurrentWord, color: wordColor)
-            .background(
-                GeometryReader { wordGeo in
-                    Color.clear.preference(
-                        key: WordYPreferenceKey.self,
-                        value: [item.id: wordGeo.frame(in: .named("flowLayout")).midY]
-                    )
-                }
-            )
             .contentShape(Rectangle())
             .onTapGesture {
                 onWordTap?(item.charOffset)
@@ -520,13 +545,17 @@ struct WordFlowLayout: View {
         return false
     }
 
+    private func measureWidth(_ text: String) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
     private func buildLines(items: [WordItem]) -> [[WordItem]] {
         var lines: [[WordItem]] = [[]]
         var currentLineWidth: CGFloat = 0
-        let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
+        let spaceWidth = measureWidth(" ")
 
         for item in items {
-            let wordWidth = (item.word as NSString).size(withAttributes: [.font: font]).width + spaceWidth
+            let wordWidth = measureWidth(item.word) + spaceWidth
             if currentLineWidth + wordWidth > containerWidth && !lines[lines.count - 1].isEmpty {
                 lines.append([])
                 currentLineWidth = 0
@@ -598,8 +627,9 @@ struct AudioWaveformView: View {
     }
 }
 
-// MARK: - Scroll Wheel Handler
+// MARK: - Scroll Wheel Handler (macOS only)
 
+#if os(macOS)
 struct ScrollWheelView: NSViewRepresentable {
     var onScroll: (CGFloat) -> Void
     var onScrollEnd: (() -> Void)?
@@ -659,3 +689,4 @@ class ScrollWheelNSView: NSView {
         return nil
     }
 }
+#endif

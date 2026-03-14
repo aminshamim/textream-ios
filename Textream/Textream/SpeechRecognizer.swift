@@ -5,12 +5,17 @@
 //  Created by Fatih Kadir Akın on 8.02.2026.
 //
 
+#if os(macOS)
 import AppKit
+import CoreAudio
+#else
+import UIKit
+#endif
 import Foundation
 import Speech
 import AVFoundation
-import CoreAudio
 
+#if os(macOS)
 struct AudioInputDevice: Identifiable, Hashable {
     let id: AudioDeviceID
     let uid: String
@@ -69,6 +74,7 @@ struct AudioInputDevice: Identifiable, Hashable {
         allInputDevices().first(where: { $0.uid == uid })?.id
     }
 }
+#endif
 
 @Observable
 class SpeechRecognizer {
@@ -179,15 +185,27 @@ class SpeechRecognizer {
     }
 
     private func openMicrophoneSettings() {
+#if os(macOS)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
         }
+#else
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+#endif
     }
 
     private func openSpeechRecognitionSettings() {
+#if os(macOS)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") {
             NSWorkspace.shared.open(url)
         }
+#else
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+#endif
     }
 
     func stop() {
@@ -250,6 +268,7 @@ class SpeechRecognizer {
         // does not reliably flush it after a mic switch.
         audioEngine = AVAudioEngine()
 
+#if os(macOS)
         // Set selected microphone if configured
         let micUID = NotchSettings.shared.selectedMicUID
         if !micUID.isEmpty, let deviceID = AudioInputDevice.deviceID(forUID: micUID) {
@@ -275,6 +294,7 @@ class SpeechRecognizer {
                 self?.suppressConfigChange = false
             }
         }
+#endif
 
         speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale))
         guard let speechRecognizer, speechRecognizer.isAvailable else {
@@ -285,6 +305,8 @@ class SpeechRecognizer {
         recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
         guard let recognitionRequest else { return }
         recognitionRequest.shouldReportPartialResults = true
+        recognitionRequest.taskHint = .dictation
+        recognitionRequest.addsPunctuation = false
 
         let inputNode = audioEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
@@ -408,12 +430,18 @@ class SpeechRecognizer {
 
     private func charLevelMatch(spoken: String) -> Int {
         let remainingSource = String(sourceText.dropFirst(matchStartOffset))
-        let src = Array(remainingSource.lowercased().unicodeScalars).map { Character($0) }
-        let spk = Array(Self.normalize(spoken).unicodeScalars).map { Character($0) }
+        // Use grapheme clusters (Characters) instead of unicode scalars for better
+        // handling of non-Latin scripts (Bengali, Hindi, etc.) where a single visible
+        // character may be composed of multiple unicode scalars
+        let src = Array(remainingSource.lowercased())
+        let spk = Array(Self.normalize(spoken))
 
         var si = 0
         var ri = 0
         var lastGoodOrigIndex = 0
+
+        // Higher skip tolerance for scripts with complex character composition
+        let skipTolerance = 5
 
         while si < src.count && ri < spk.count {
             let sc = src[si]
@@ -438,8 +466,8 @@ class SpeechRecognizer {
                 // Try to re-sync: look ahead in both strings
                 var found = false
 
-                // Skip up to 3 chars in spoken (STT inserted extra chars)
-                let maxSkipR = min(3, spk.count - ri - 1)
+                // Skip up to N chars in spoken (STT inserted extra chars)
+                let maxSkipR = min(skipTolerance, spk.count - ri - 1)
                 if maxSkipR >= 1 {
                     for skipR in 1...maxSkipR {
                         let nextRI = ri + skipR
@@ -452,8 +480,8 @@ class SpeechRecognizer {
                 }
                 if found { continue }
 
-                // Skip up to 3 chars in source (STT missed some chars)
-                let maxSkipS = min(3, src.count - si - 1)
+                // Skip up to N chars in source (STT missed some chars)
+                let maxSkipS = min(skipTolerance, src.count - si - 1)
                 if maxSkipS >= 1 {
                     for skipS in 1...maxSkipS {
                         let nextSI = si + skipS
@@ -514,9 +542,9 @@ class SpeechRecognizer {
                 si += 1
                 ri += 1
             } else {
-                // Try skipping up to 3 spoken words (STT hallucinated words)
+                // Try skipping up to 5 spoken words (STT hallucinated words — higher for non-Latin STT)
                 var foundSpk = false
-                let maxSpkSkip = min(3, spokenWords.count - ri - 1)
+                let maxSpkSkip = min(5, spokenWords.count - ri - 1)
                 for skip in 1...max(1, maxSpkSkip) where skip <= maxSpkSkip {
                     let nextSpk = spokenWords[ri + skip].filter { $0.isLetter || $0.isNumber }
                     if srcWord == nextSpk || isFuzzyMatch(srcWord, nextSpk) {
@@ -527,9 +555,9 @@ class SpeechRecognizer {
                 }
                 if foundSpk { continue }
 
-                // Try skipping up to 3 source words (user read fast, STT missed words)
+                // Try skipping up to 5 source words (user read fast, STT missed words)
                 var foundSrc = false
-                let maxSrcSkip = min(3, sourceWords.count - si - 1)
+                let maxSrcSkip = min(5, sourceWords.count - si - 1)
                 for skip in 1...max(1, maxSrcSkip) where skip <= maxSrcSkip {
                     let nextSrc = sourceWords[si + skip].lowercased().filter { $0.isLetter || $0.isNumber }
                     if nextSrc == spkWord || isFuzzyMatch(nextSrc, spkWord) {

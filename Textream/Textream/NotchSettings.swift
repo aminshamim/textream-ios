@@ -6,6 +6,18 @@
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+// MARK: - Notification Names
+
+extension Notification.Name {
+    static let browserServerSettingChanged = Notification.Name("browserServerSettingChanged")
+    static let directorServerSettingChanged = Notification.Name("directorServerSettingChanged")
+}
 
 // MARK: - Font Size Preset
 
@@ -58,29 +70,41 @@ enum FontFamilyPreset: String, CaseIterable, Identifiable {
         }
     }
 
-    func font(size: CGFloat, weight: NSFont.Weight = .semibold) -> NSFont {
-        let base = NSFont.systemFont(ofSize: size, weight: weight)
+    func font(size: CGFloat, weight: PlatformFont.Weight = .semibold) -> PlatformFont {
+        let base = PlatformFont.systemFont(ofSize: size, weight: weight)
         let descriptor = base.fontDescriptor
         switch self {
         case .sans:
             return base
         case .serif:
             if let designed = descriptor.withDesign(.serif) {
-                return NSFont(descriptor: designed, size: size) ?? base
+#if os(macOS)
+                return PlatformFont(descriptor: designed, size: size) ?? base
+#else
+                return PlatformFont(descriptor: designed, size: size)
+#endif
             }
             return base
         case .mono:
             if let designed = descriptor.withDesign(.monospaced) {
-                return NSFont(descriptor: designed, size: size) ?? base
+#if os(macOS)
+                return PlatformFont(descriptor: designed, size: size) ?? base
+#else
+                return PlatformFont(descriptor: designed, size: size)
+#endif
             }
-            return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+            return PlatformFont.monospacedSystemFont(ofSize: size, weight: weight)
         case .dyslexia:
-            if let dyslexicFont = NSFont(name: "OpenDyslexic3", size: size) {
+            if let dyslexicFont = PlatformFont(name: "OpenDyslexic3", size: size) {
                 return dyslexicFont
             }
             // Fallback to rounded system font if OpenDyslexic not available
             if let designed = descriptor.withDesign(.rounded) {
-                return NSFont(descriptor: designed, size: size) ?? base
+#if os(macOS)
+                return PlatformFont(descriptor: designed, size: size) ?? base
+#else
+                return PlatformFont(descriptor: designed, size: size)
+#endif
             }
             return base
         }
@@ -422,7 +446,7 @@ class NotchSettings {
     var browserServerEnabled: Bool {
         didSet {
             UserDefaults.standard.set(browserServerEnabled, forKey: "browserServerEnabled")
-            TextreamService.shared.updateBrowserServer()
+            NotificationCenter.default.post(name: .browserServerSettingChanged, object: nil)
         }
     }
 
@@ -433,7 +457,7 @@ class NotchSettings {
     var directorModeEnabled: Bool {
         didSet {
             UserDefaults.standard.set(directorModeEnabled, forKey: "directorModeEnabled")
-            TextreamService.shared.updateDirectorServer()
+            NotificationCenter.default.post(name: .directorServerSettingChanged, object: nil)
         }
     }
 
@@ -441,7 +465,7 @@ class NotchSettings {
         didSet { UserDefaults.standard.set(Int(directorServerPort), forKey: "directorServerPort") }
     }
 
-    var font: NSFont {
+    var font: PlatformFont {
         fontFamilyPreset.font(size: fontSizePreset.pointSize)
     }
 

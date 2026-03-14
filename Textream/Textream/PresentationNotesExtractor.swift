@@ -5,7 +5,9 @@
 //  Created by Fatih Kadir Akın on 9.02.2026.
 //
 
+#if os(macOS)
 import AppKit
+#endif
 import Foundation
 
 enum PresentationNotesExtractor {
@@ -46,6 +48,7 @@ enum PresentationNotesExtractor {
         try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: tempDir) }
 
+#if os(macOS)
         // Unzip using Process
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
@@ -58,6 +61,11 @@ enum PresentationNotesExtractor {
         guard process.terminationStatus == 0 else {
             throw ExtractionError.extractionFailed("Could not unzip PPTX file.")
         }
+#else
+        // iOS: PPTX import requires a ZIP library (e.g. ZIPFoundation SPM package)
+        // For now, this is not supported on iOS
+        throw ExtractionError.extractionFailed("PPTX import is not yet supported on iOS. Please use .textream files instead.")
+#endif
 
         let notesDir = tempDir.appendingPathComponent("ppt/notesSlides")
         guard fileManager.fileExists(atPath: notesDir.path) else {

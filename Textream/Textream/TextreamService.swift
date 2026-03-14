@@ -19,6 +19,22 @@ class TextreamService: NSObject, ObservableObject {
     var onOverlayDismissed: (() -> Void)?
     var launchedExternally = false
     @Published var directorIsReading = false
+    private var browserObserver: Any?
+    private var directorObserver: Any?
+
+    override init() {
+        super.init()
+        browserObserver = NotificationCenter.default.addObserver(
+            forName: .browserServerSettingChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.updateBrowserServer()
+        }
+        directorObserver = NotificationCenter.default.addObserver(
+            forName: .directorServerSettingChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.updateDirectorServer()
+        }
+    }
 
     @Published var pages: [String] = [""]
     @Published var currentPageIndex: Int = 0
